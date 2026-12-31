@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lọc hàng Excel</title>
+<meta name="claude:search" content="Công cụ tải file Excel lên, nhập nhiều giá trị cần tìm ở một cột hoặc mọi cột, xem đầy đủ các hàng khớp và sao chép kết quả.">
+<style>
+:root{color-scheme:light;--bg:#fff;--fg:#17211b;--mut:#5b665f;--line:#cdd6d0;--head:#e7f1ea;--acc:#1d6b43;--on:#fff;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#141a16;--fg:#e8eee9;--mut:#9eaaa2;--line:#364239;--head:#203027;--acc:#6fca97;--on:#0d1a12}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141a16;--fg:#e8eee9;--mut:#9eaaa2;--line:#364239;--head:#203027;--acc:#6fca97;--on:#0d1a12}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+h1{font-size:22px;margin:0 0 12px}
+.row{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
+input,select,textarea,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:7px 9px}
+input[type=number]{width:140px}
+textarea{width:100%;max-width:560px;min-height:110px}
+button{background:var(--acc);border-color:var(--acc);color:var(--on);cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+#msg{white-space:pre-line;margin:10px 0}
+.wrap{overflow:auto;max-height:70vh}
+table{border-collapse:collapse;font-size:13px}
+th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top;white-space:pre-wrap;min-width:60px;max-width:320px}
+th{background:var(--head);position:sticky;top:0}
+.hit{font-weight:700;color:var(--acc)}
+</style>
+</head>
+<body>
+<h1>Lọc hàng Excel</h1>
+<div class="row">
+<label>File Excel hoặc CSV<input type="file" id="file" accept=".xlsx,.xlsm,.xls,.csv"></label>
+<label>Sheet<select id="sheet"></select></label>
+</div>
+<div class="row">
+<label>Cột cần tìm<select id="col"></select></label>
+<label>Hàng tiêu đề<input type="number" id="head" min="1" placeholder="tự tìm"></label>
+<label>Dữ liệu từ hàng<input type="number" id="from" min="1" placeholder="tự tìm"></label>
+<label>Đến hàng<input type="number" id="to" min="1" placeholder="hết bảng"></label>
+<label>Kiểu khớp<select id="mode"><option value="exact">Đúng cả ô</option><option value="part">Ô có chứa</option></select></label>
+</div>
+<label>Giá trị cần tìm (mỗi dòng một giá trị, hoặc cách nhau bằng dấu ;)<textarea id="vals"></textarea></label>
+<div class="row" style="margin-top:12px">
+<button id="run" disabled>Lọc</button>
+<button id="copy" disabled>Sao chép kết quả</button>
+</div>
+<div id="msg">Chọn một file để bắt đầu. File được xử lý ngay trên trình duyệt, không gửi đi đâu.</div>
+<div class="wrap"><table id="out"></table></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let wb,grid=[],firstCol=0,auto=0,result=[];
+const norm=s=>String(s??'').normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
+const say=t=>$('msg').textContent=t;
+const L=i=>XLSX.utils.encode_col(i);
+function reset(){result=[];$('out').textContent='';$('copy').disabled=true}
+
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  reset();$('run').disabled=true;say('Đang đọc file…');
+  try{
+    const buf=await f.arrayBuffer();
+    // CSV đọc dưới dạng UTF-8 để giữ tiếng Việt
+    wb=/\.csv$/i.test(f.name)?XLSX.read(new TextDecoder().decode(buf),{type:'string',raw:true}):XLSX.read(buf,{type:'array',cellNF:true,sheetStubs:true});
+    $('sheet').replaceChildren(...wb.SheetNames.map(n=>new Option(n,n)));
+    load();
+  }catch(err){say('Không đọc được file này. Hãy kiểm tra file có bị đặt mật khẩu hoặc hỏng không.')}
+};
+
+function load(){
+  reset();
+  const ws=wb.Sheets[$('sheet').value];
+  grid=[];
+  if(!ws['!ref']){$('run').disabled=true;return say('Sheet này trống.')}
+  const r=XLSX.utils.decode_range(ws['!ref']);firstCol=r.s.c;
+  let noValue=0;
+  for(let R=0;R<=r.e.r;R++){
+    const row=[];
+    for(let C=r.s.c;C<=r.e.c;C++){
+      const c=ws[XLSX.utils.encode_cell({r:R,c:C})];
+      if(c&&c.f&&c.v===undefined)noValue++;
+      const text=!c||c.v===undefined?'':String(c.w??c.v);
+      row.push({text,raw:c&&c.v!==undefined?String(c.v):''});
+    }
+    grid.push(row);
+  }
+  // Ô gộp: lặp lại giá trị cho mọi hàng trong vùng gộp
+  for(const m of ws['!merges']||[]){
+    const src=grid[m.s.r]?.[m.s.c-firstCol];
+    for(let R=m.s.r;R<=m.e.r;R++)if(src&&grid[R])grid[R][m.s.c-firstCol]=src;
+  }
+  // Tiêu đề: hàng đầu tiên (trong 40 hàng) có nhiều ô chữ gần mức tối đa
+  const counts=grid.slice(0,40).map(x=>x.filter(c=>c.text.trim()).length);
+  const max=Math.max(...counts);
+  auto=counts.findIndex(n=>n>=max*0.6);
+  $('head').placeholder='tự tìm: '+(auto+1);
+  $('from').placeholder='tự tìm: '+(auto+2);
+  fillCols();
+  $('run').disabled=false;
+  say(`Đã đọc ${grid.length} hàng.`+(noValue?`\nCảnh báo: ${noValue} ô công thức chưa có giá trị lưu sẵn. Hãy mở file bằng Excel, lưu lại rồi tải lên lần nữa.`:''));
+}
+function headerRow(){
+  const h=+$('head').value,f=+$('from').value;
+  return h?h-1:f?Math.min(auto,f-2):auto;
+}
+function fillCols(){
+  if(!grid.length)return;
+  const old=$('col').value,h=grid[headerRow()]||[];
+  const opts=grid[0].map((_,i)=>new Option(L(i+firstCol)+(h[i]?.text?' - '+h[i].text.slice(0,30):''),i));
+  $('col').replaceChildren(new Option('Tất cả cột','all'),...opts);
+  const c=2-firstCol; // mặc định cột C
+  $('col').value=old||(opts[c]?String(c):'all');
+}
+$('sheet').onchange=()=>{$('head').value=$('from').value=$('to').value='';$('col').replaceChildren();load()};
+$('head').oninput=$('from').oninput=fillCols;
+
+$('run').onclick=()=>{
+  reset();
+  const wanted=$('vals').value.split(/[\n;\t]+/).map(v=>({show:v.trim(),key:norm(v),n:0})).filter(v=>v.key);
+  if(!wanted.length)return say('Hãy nhập ít nhất một giá trị cần tìm.');
+  const hr=headerRow(),start=+$('from').value?+$('from').value-1:hr+1;
+  const end=Math.min(+$('to').value||grid.length,grid.length);
+  if(start>=end)return say('Vùng hàng không hợp lệ. Hãy kiểm tra ô "từ hàng" và "đến hàng".');
+  const col=$('col').value,part=$('mode').value==='part';
+  for(let R=start;R<end;R++){
+    const hits=new Set();
+    grid[R].forEach((c,i)=>{
+      if(col!=='all'&&i!==+col)return;
+      const a=norm(c.text),b=norm(c.raw);
+      for(const v of wanted){
+        if(part?a.includes(v.key):(a===v.key||b===v.key)){hits.add(i);v.found=R}
+      }
+    });
+    if(hits.size)result.push({R,hits});
+    wanted.forEach(v=>{if(v.found===R)v.n++});
+  }
+  const miss=wanted.filter(v=>!v.n).map(v=>v.show);
+  say(`Tìm thấy ${result.length} hàng.`+(miss.length?`\nKhông thấy: ${miss.join('; ')}`:'')+(result.length>2000?'\nBảng chỉ hiện 2000 hàng đầu; nút sao chép lấy đủ.':''));
+  if(result.length)draw(hr);
+};
+function heads(hr){return grid[0].map((_,i)=>grid[hr]?.[i]?.text||L(i+firstCol))}
+function draw(hr){
+  const t=$('out'),add=(tr,tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;tr.append(e)};
+  const h=t.createTHead().insertRow();
+  ['Hàng',...heads(hr)].forEach(x=>add(h,'th',x));
+  const body=t.createTBody();
+  for(const {R,hits} of result.slice(0,2000)){
+    const tr=body.insertRow();
+    add(tr,'td',R+1);
+    grid[R].forEach((c,i)=>add(tr,'td',c.text,hits.has(i)?'hit':''));
+  }
+  $('copy').disabled=false;
+}
+$('copy').onclick=async()=>{
+  const clean=s=>s.replace(/[\t\r\n]+/g,' ');
+  const tsv=[heads(headerRow()),...result.map(x=>grid[x.R].map(c=>c.text))].map(r=>r.map(clean).join('\t')).join('\n');
+  try{await navigator.clipboard.writeText(tsv);say('Đã sao chép. Mở Excel và nhấn Ctrl+V để dán.')}
+  catch(e){say('Trình duyệt không cho sao chép tự động. Hãy bôi đen bảng rồi nhấn Ctrl+C.')}
+};
+</script>
+</body>
+</html>
